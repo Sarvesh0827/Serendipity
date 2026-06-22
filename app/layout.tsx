@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Serendipity — Opportunity Broker",
+  title: "Relay — Opportunity Broker",
   description:
     "An agent that brokers non-obvious, complementary introductions across a community.",
 };

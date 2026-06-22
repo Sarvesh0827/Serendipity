@@ -72,29 +72,52 @@ No prose, no markdown fences.`;
 export async function brokerMatches(
   target: Person,
   candidates: Person[],
-  evidence: Evidence[]
+  evidence: Evidence[],
+  /** Map of personId -> connector-reputation sentence, one per candidate. */
+  summaryByPerson: Map<string, string> = new Map()
 ): Promise<Match[]> {
+  const connectorSummaries = [...summaryByPerson.values()].filter(Boolean);
+  const hasMemory = connectorSummaries.length > 0 || evidence.length > 0;
   const providers = [NEBIUS, GOOGLE].filter((p) => Boolean(p.apiKey));
 
   for (const provider of providers) {
     try {
-      const intros = await callProvider(provider, target, candidates, evidence);
-      const matches = introsToMatches(target, candidates, intros, provider.name);
-      if (matches.length > 0) return matches;
-      console.warn(`[broker] ${provider.name} returned no usable intros`);
+      console.log(`[broker] calling ${provider.name} (${provider.model}) for ${target.name}`);
+      const intros = await callProvider(
+        provider,
+        target,
+        candidates,
+        evidence,
+        connectorSummaries
+      );
+      const matches = introsToMatches(
+        target,
+        candidates,
+        intros,
+        provider.name,
+        hasMemory,
+        summaryByPerson
+      );
+      if (matches.length > 0) {
+        console.log(`[broker] ${provider.name} → ${matches.length} matches for ${target.name}`);
+        return matches;
+      }
+      console.warn(`[broker] ${provider.name} returned no usable intros for ${target.name}`);
     } catch (err) {
-      console.warn(`[broker] provider ${provider.name} failed, trying next`, err);
+      console.warn(`[broker] ${provider.name} failed for ${target.name}, trying next`, (err as Error).message);
     }
   }
 
-  return heuristicMatches(target, candidates);
+  console.log(`[broker] heuristic fallback for ${target.name}`);
+  return heuristicMatches(target, candidates, hasMemory, summaryByPerson);
 }
 
 async function callProvider(
   provider: ProviderConfig,
   target: Person,
   candidates: Person[],
-  evidence: Evidence[]
+  evidence: Evidence[],
+  connectorSummaries: string[]
 ): Promise<RawIntro[]> {
   const candidateBlock = candidates
     .map((c) => profileToText(c))
@@ -104,8 +127,11 @@ async function callProvider(
         .map((e) => `- ${e.snippet}`)
         .join("\n")}`
     : "";
+  const reputationBlock = connectorSummaries.length
+    ? `\n\nCONNECTOR REPUTATION (from past intro outcomes — use this to boost confidence and strengthen rationale):\n${connectorSummaries.map((s) => `- ${s}`).join("\n")}`
+    : "";
 
-  const userPrompt = `TARGET PERSON:\n${profileToText(target)}\n\nCANDIDATES (choose partnerId only from these):\n${candidateBlock}${evidenceBlock}`;
+  const userPrompt = `TARGET PERSON:\n${profileToText(target)}\n\nCANDIDATES (choose partnerId only from these):\n${candidateBlock}${evidenceBlock}${reputationBlock}`;
 
   const openai = new OpenAI({
     baseURL: provider.baseURL,
@@ -168,13 +194,16 @@ function introsToMatches(
   target: Person,
   candidates: Person[],
   intros: RawIntro[],
-  source: LLMProvider
+  source: LLMProvider,
+  memoryInfluenced = false,
+  summaryByPerson: Map<string, string> = new Map()
 ): Match[] {
   const byId = new Map(candidates.map((c) => [c.id, c]));
   const out: Match[] = [];
   for (const intro of intros) {
     const partner = intro.partnerId ? byId.get(intro.partnerId) : undefined;
     if (!partner) continue;
+    const connectorContext = summaryByPerson.get(partner.id) || undefined;
     out.push({
       id: `${target.id}__${partner.id}`,
       aId: target.id,
@@ -192,6 +221,8 @@ function introsToMatches(
         ? intro.citedFacts.map((f) => String(f)).slice(0, 4)
         : [],
       source,
+      memoryInfluenced,
+      connectorContext,
       createdAt: Date.now(),
     });
   }
@@ -218,7 +249,12 @@ function overlapScore(a: string[], b: string[]): { score: number; hits: string[]
   return { score, hits };
 }
 
-export function heuristicMatches(target: Person, candidates: Person[]): Match[] {
+export function heuristicMatches(
+  target: Person,
+  candidates: Person[],
+  memoryInfluenced = false,
+  summaryByPerson: Map<string, string> = new Map()
+): Match[] {
   const scored = candidates
     .filter((c) => c.id !== target.id)
     .map((c) => {
@@ -257,6 +293,8 @@ export function heuristicMatches(target: Person, candidates: Person[]): Match[] 
       confidence: Math.min(0.95, 0.5 + score * 0.08),
       citedFacts: facts,
       source: "heuristic" as const,
+      memoryInfluenced,
+      connectorContext: summaryByPerson.get(c.id) || undefined,
       createdAt: Date.now(),
     };
   });

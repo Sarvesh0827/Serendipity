@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getPeople, getPerson, setMatchesForPerson } from "@/lib/store";
+import { getPeople, getPerson, setMatchesForPerson, connectorSummary, applyOutcomeMemory } from "@/lib/store";
 import { recall, hydraEnabled } from "@/lib/hydra";
 import { brokerMatches, configuredProvider } from "@/lib/nebius";
 import type { LLMProvider, Match } from "@/lib/types";
@@ -27,27 +27,44 @@ export async function POST(req: Request) {
   }
 
   const all: Match[] = [];
-  for (const target of targets) {
-    if (!target) continue;
-    const candidates = people.filter((p) => p.id !== target.id);
+  try {
+    for (const target of targets) {
+      if (!target) continue;
+      const candidates = people.filter((p) => p.id !== target.id);
 
-    // Recall grounding from HydraDB based on what the target needs / is building.
-    const query = [
-      target.building,
-      ...target.needs,
-      ...target.offers,
-    ]
-      .filter(Boolean)
-      .join(". ");
-    const evidence = await recall(query);
+      // Recall grounding from HydraDB based on what the target needs / is building.
+      const query = [target.building, ...target.needs, ...target.offers]
+        .filter(Boolean)
+        .join(". ");
+      const evidence = await recall(query);
 
-    const matches = await brokerMatches(target, candidates, evidence);
-    setMatchesForPerson(target.id, matches);
-    all.push(...matches);
+      // Build per-person connector-reputation map so both the LLM prompt and
+      // each resulting Match can carry which specific memory shaped this intro.
+      const entries: [string, string][] = candidates.map((c) => [
+        c.id,
+        connectorSummary(c.id, c.name),
+      ]);
+      const summaryByPerson = new Map<string, string>(entries);
+
+      let matches = await brokerMatches(
+        target,
+        candidates,
+        evidence,
+        summaryByPerson
+      );
+      matches = applyOutcomeMemory(target.id, matches);
+      setMatchesForPerson(target.id, matches);
+      all.push(...matches);
+    }
+  } catch (err) {
+    console.error("[broker] unhandled error", err);
+    return NextResponse.json(
+      { error: "broker failed", matches: [], usedHydra: false, provider: "heuristic" },
+      { status: 500 }
+    );
   }
 
-  // Report the provider that actually produced matches (falls back to the
-  // configured provider if no matches were produced).
+  // Report the provider that actually produced matches.
   const providerOrder: LLMProvider[] = ["nebius", "google", "heuristic"];
   const provider =
     providerOrder.find((p) => all.some((m) => m.source === p)) ??

@@ -1,19 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LLMProvider, Match, Person } from "@/lib/types";
-import { CATEGORY_COLORS, categoryOf } from "@/lib/category";
+import type { IntroOutcome, LLMProvider, Match, Person } from "@/lib/types";
+import { CATEGORY_COLORS } from "@/lib/category";
 import Graph from "@/components/Graph";
 import IntroFeed from "@/components/IntroFeed";
+import MemoryFeed, { type MemoryEvent } from "@/components/MemoryFeed";
 import OnboardForm from "@/components/OnboardForm";
+import OpportunityStats from "@/components/OpportunityStats";
 import WhyTrace from "@/components/WhyTrace";
+import PersonPanel from "@/components/PersonPanel";
 
 export default function Home() {
   const [people, setPeople] = useState<Person[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<Match | null>(null);
+  const [memoryEvents, setMemoryEvents] = useState<MemoryEvent[]>([]);
   const [busy, setBusy] = useState(false);
+  const [evolvingId, setEvolvingId] = useState<string | null>(null);
+  const [evolveNotice, setEvolveNotice] = useState<string | null>(null);
   const [meta, setMeta] = useState<{ hydra: boolean; provider: LLMProvider }>({
     hydra: false,
     provider: "heuristic",
@@ -22,19 +28,34 @@ export default function Home() {
   const graphBox = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
 
+  const loadMemory = useCallback(async () => {
+    try {
+      const res = await fetch("/api/outcomes");
+      const data = await res.json();
+      setMemoryEvents(data.events ?? []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const loadPeople = useCallback(async () => {
-    const res = await fetch("/api/people");
-    const data = await res.json();
-    setPeople(data.people ?? []);
-    setMeta((m) => ({
-      hydra: Boolean(data.hydraEnabled),
-      provider: (data.provider as LLMProvider) ?? m.provider,
-    }));
+    try {
+      const res = await fetch("/api/people");
+      const data = await res.json();
+      setPeople(data.people ?? []);
+      setMeta((m) => ({
+        hydra: Boolean(data.hydraEnabled),
+        provider: (data.provider as LLMProvider) ?? m.provider,
+      }));
+    } catch {
+      // server not ready yet — silently ignore, will retry on next action
+    }
   }, []);
 
   useEffect(() => {
     loadPeople();
-  }, [loadPeople]);
+    loadMemory();
+  }, [loadPeople, loadMemory]);
 
   useEffect(() => {
     if (!graphBox.current) return;
@@ -54,30 +75,81 @@ export default function Home() {
     });
   };
 
+  const handleOutcome = useCallback(
+    (
+      matchId: string,
+      outcome: IntroOutcome,
+      learning: { headline: string; effect: string },
+      aName: string,
+      bName: string
+    ) => {
+      setMatches((prev) =>
+        prev.map((m) => (m.id === matchId ? { ...m, outcome } : m))
+      );
+      setSelectedMatch((prev) =>
+        prev?.id === matchId ? { ...prev, outcome } : prev
+      );
+      setMemoryEvents((prev) => [
+        {
+          matchId,
+          aName,
+          bName,
+          outcome,
+          timestamp: Date.now(),
+          headline: learning.headline,
+        },
+        ...prev,
+      ]);
+    },
+    []
+  );
+
   const runBroker = useCallback(
     async (personId?: string) => {
       if (busy) return;
       setBusy(true);
+      if (personId) setEvolvingId(personId);
+      setEvolveNotice(null);
       try {
         const res = await fetch("/api/broker", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(personId ? { personId } : {}),
         });
-        const data = await res.json();
-        setMeta({ hydra: data.usedHydra, provider: data.provider ?? "heuristic" });
-        const incoming: Match[] = data.matches ?? [];
+        let data: Record<string, unknown> = {};
+        try {
+          data = await res.json();
+        } catch {
+          console.error("[broker] response was not valid JSON", res.status);
+        }
+        setMeta({ hydra: Boolean(data.usedHydra), provider: (data.provider as LLMProvider) ?? "heuristic" });
+        const incoming: Match[] = (data.matches as Match[]) ?? [];
         if (personId) {
           mergeMatches(incoming, [personId]);
+          const updated = incoming.filter((m) => m.aId === personId);
+          const person = people.find((p) => p.id === personId);
+          const name = person?.name?.split(" ")[0] ?? "them";
+          if (updated.length > 0) {
+            const best = [...updated].sort((a, b) => b.confidence - a.confidence)[0];
+            setSelectedMatch(best);
+            setEvolveNotice(
+              `Updated ${updated.length} intro${updated.length > 1 ? "s" : ""} for ${name} — memory applied`
+            );
+          } else {
+            setEvolveNotice(
+              `Skipped blocked intros for ${name} — check the feed for new matches`
+            );
+          }
         } else {
           setMatches(incoming);
         }
         await loadPeople();
       } finally {
         setBusy(false);
+        setEvolvingId(null);
       }
     },
-    [busy, loadPeople]
+    [busy, loadPeople, people]
   );
 
   const onAdded = useCallback(
@@ -97,7 +169,7 @@ export default function Home() {
       <aside className="flex w-[360px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--panel)]">
         <div className="border-b border-[var(--border)] p-4">
           <div className="flex items-center gap-2">
-            <span className="text-xl font-bold tracking-tight">Serendipity</span>
+            <span className="text-xl font-bold tracking-tight">Relay</span>
             <span className="rounded-full bg-[var(--accent)]/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">
               broker
             </span>
@@ -123,10 +195,16 @@ export default function Home() {
           >
             {busy ? "Brokering…" : "⚡ Run broker on the room"}
           </button>
-          <OnboardForm onAdded={onAdded} />
+          <OnboardForm people={people} onAdded={onAdded} />
         </div>
 
         <div className="flex-1 overflow-y-auto p-4">
+          <MemoryFeed events={memoryEvents} />
+          {matches.length > 0 && (
+            <div className="mb-3">
+              <OpportunityStats matches={matches} peopleCount={people.length} />
+            </div>
+          )}
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
               Intros worth making
@@ -173,42 +251,31 @@ export default function Home() {
         </div>
 
         {/* Floating detail panel */}
-        <div className="pointer-events-none absolute right-4 top-4 w-[340px] space-y-3">
+        <div className="pointer-events-none absolute right-4 top-4 z-10">
           {selectedMatch && (
             <div className="pointer-events-auto">
               <WhyTrace
                 match={selectedMatch}
                 people={people}
-                onClose={() => setSelectedMatch(null)}
+                onClose={() => {
+                  setSelectedMatch(null);
+                  setEvolveNotice(null);
+                }}
+                onOutcome={handleOutcome}
+                onEvolve={(personId) => runBroker(personId)}
+                evolving={evolvingId === selectedMatch.aId}
+                evolveNotice={evolveNotice}
               />
             </div>
           )}
           {selectedPerson && !selectedMatch && (
-            <div className="pointer-events-auto animate-fade-in rounded-xl border border-[var(--border)] bg-[var(--panel-2)] p-4">
-              <div className="flex items-center gap-2">
-                <span
-                  className="inline-block h-3 w-3 rounded-full"
-                  style={{ background: CATEGORY_COLORS[categoryOf(selectedPerson)] }}
-                />
-                <div className="text-lg font-semibold">{selectedPerson.name}</div>
-              </div>
-              <div className="text-xs text-[var(--muted)]">
-                {selectedPerson.role}
-              </div>
-              {selectedPerson.building && (
-                <p className="mt-2 text-sm text-[var(--foreground)]/85">
-                  {selectedPerson.building}
-                </p>
-              )}
-              <DetailList label="Offers" items={selectedPerson.offers} />
-              <DetailList label="Needs" items={selectedPerson.needs} />
-              <button
-                onClick={() => runBroker(selectedPerson.id)}
-                disabled={busy}
-                className="mt-3 w-full rounded-md bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-black disabled:opacity-50"
-              >
-                Find intros for {selectedPerson.name.split(" ")[0]}
-              </button>
+            <div className="pointer-events-auto">
+              <PersonPanel
+                person={selectedPerson}
+                busy={busy}
+                onClose={() => setSelectedId(null)}
+                onFindIntros={(id) => runBroker(id)}
+              />
             </div>
           )}
         </div>
@@ -249,27 +316,6 @@ function Badge({ on, label }: { on: boolean; label: string }) {
       />
       {label} {on ? "live" : "fallback"}
     </span>
-  );
-}
-
-function DetailList({ label, items }: { label: string; items: string[] }) {
-  if (!items?.length) return null;
-  return (
-    <div className="mt-2">
-      <div className="text-[10px] uppercase tracking-wider text-[var(--muted)]">
-        {label}
-      </div>
-      <div className="mt-1 flex flex-wrap gap-1">
-        {items.map((it, i) => (
-          <span
-            key={i}
-            className="rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 py-0.5 text-xs"
-          >
-            {it}
-          </span>
-        ))}
-      </div>
-    </div>
   );
 }
 

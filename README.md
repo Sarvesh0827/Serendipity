@@ -1,9 +1,9 @@
-# Serendipity — Opportunity Broker
+# Relay — Opportunity Broker
 
 An agent that brokers the introductions a room would never make on its own.
 
 Onboard a community of people (founders, engineers, investors, designers…), and
-Serendipity finds the **non-obvious, complementary** connections — "you two
+Relay finds the **non-obvious, complementary** connections — "you two
 should talk, because…" — grounded in what each person is building, needs, and
 can offer. Results animate onto a live force-directed graph, with a "why these
 two, now?" trace for every intro.

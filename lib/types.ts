@@ -21,6 +21,20 @@ export type HydraStatus =
 
 export type LLMProvider = "nebius" | "google" | "heuristic";
 
+export type IntroOutcome =
+  | "helpful"
+  | "not_useful"
+  | "already_knew"
+  | "working_together";
+
+export type OutcomeRecord = {
+  matchId: string;
+  aId: string;
+  bId: string;
+  outcome: IntroOutcome;
+  timestamp: number;
+};
+
 export type Match = {
   id: string;
   aId: string;
@@ -32,6 +46,11 @@ export type Match = {
   citedFacts: string[];
   source: LLMProvider;
   createdAt: number;
+  outcome?: IntroOutcome | null;
+  memoryInfluenced?: boolean;
+  // Connector reputation sentence for the recommended person (bId), stored
+  // at match time so WhyTrace can show exactly which memory shaped this intro.
+  connectorContext?: string;
 };
 
 export type Evidence = {
@@ -43,6 +62,23 @@ export type BrokerResult = {
   matches: Match[];
   usedHydra: boolean;
   provider: LLMProvider;
+};
+
+// --- Returning-user memory ---
+
+export type PersonIntroSummary = {
+  matchId: string;
+  partnerId: string;
+  partnerName: string;
+  partnerRole: string;
+  complementarity: string;
+  outcome?: IntroOutcome | null;
+  createdAt: number;
+};
+
+export type PersonHistory = {
+  person: Person;
+  intros: PersonIntroSummary[];
 };
 
 export function profileToText(p: Person): string {

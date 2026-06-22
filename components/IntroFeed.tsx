@@ -1,6 +1,13 @@
 "use client";
 
-import type { Match, Person } from "@/lib/types";
+import type { IntroOutcome, Match, Person } from "@/lib/types";
+
+const OUTCOME_EMOJI: Record<IntroOutcome, string> = {
+  helpful: "👍",
+  not_useful: "👎",
+  already_knew: "🤝",
+  working_together: "🚀",
+};
 
 export default function IntroFeed({
   matches,
@@ -47,9 +54,21 @@ export default function IntroFeed({
               {nameOf(m.aId)}{" "}
               <span className="text-[var(--accent)]">×</span> {nameOf(m.bId)}
             </div>
-            <span className="shrink-0 text-xs text-[var(--muted)]">
-              {Math.round(m.confidence * 100)}%
-            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {m.outcome && (
+                <span title={m.outcome} className="text-sm">
+                  {OUTCOME_EMOJI[m.outcome]}
+                </span>
+              )}
+              {m.memoryInfluenced && !m.outcome && (
+                <span className="text-[10px] text-violet-400" title="memory informed">
+                  🧠
+                </span>
+              )}
+              <span className="text-xs text-[var(--muted)]">
+                {Math.round(m.confidence * 100)}%
+              </span>
+            </div>
           </div>
           <div className="mt-1 text-xs text-[var(--accent)]/90">
             {m.complementarity}
